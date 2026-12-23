@@ -259,14 +259,13 @@ local function rebuildHeld(weapon)
 	for _, obj in ipairs(list) do
 		if type(obj) == "table" and type(rawget(obj, "Data")) == "table" and rawget(obj, "Model") and not rawget(obj, "_destroyed") then
 			local item = rawget(obj, "ClientItem")
-			if type(item) == "table" and rawget(item, "ViewModel") == obj and baseWeaponOf(obj.Data.Name) == weapon and not isForeignFighter(obj)
-				and (rawget(obj, "_rivalsSkin") or false) ~= wanted then
+			if type(item) == "table" and rawget(item, "ViewModel") == obj and baseWeaponOf(obj.Data.Name) == weapon and not isForeignFighter(obj) then
 				local swap = swaps[weapon]
-				local class = swap and swap.class or getmetatable(obj)
+				local class = (swap and swap.class) or getmetatable(obj)
 				local serial = rawget(obj, "_serial")
 				if type(class) == "table" and type(class.new) == "function" and serial then
 					pcall(function()
-						if type(setthreadidentity) == "function" then setthreadidentity(2) end
+						if type(setthreadidentity) == "function" then pcall(setthreadidentity, 2) end
 						local fresh = class.new(serial, item)
 						if type(fresh) == "table" then
 							if rawget(fresh, "_rivalsSkin") == nil then
@@ -368,8 +367,8 @@ vmClass.Get = function(self, key)
 	return nil
 end
 
-local equipRem = ReplicatedStorage:FindFirstChild("Remotes")
-equipRem = equipRem and equipRem:FindFirstChild("Data") and equipRem.Data:FindFirstChild("EquipCosmetic")
+local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+local equipRem = remotes and remotes:FindFirstChild("Data") and remotes.Data:FindFirstChild("EquipCosmetic")
 
 getgenv().AveoraEquipHandler = function(self, ...)
 	if not alive or not equipRem or self ~= equipRem then return false end
@@ -385,7 +384,7 @@ if type(hookmetamethod) == "function" and type(newcclosure) == "function" and ty
 	local origNc
 	origNc = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
 		local handler = getgenv().AveoraEquipHandler
-		local isCaller = true
+		local isCaller = false
 		if type(checkcaller) == "function" then
 			local okC, resC = pcall(checkcaller)
 			if okC then isCaller = resC end
