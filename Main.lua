@@ -1,439 +1,401 @@
-if getgenv().AveoraUnlockCleanup then
-	pcall(getgenv().AveoraUnlockCleanup)
-end
+local plrs = game:GetService("Players")
+local reps = game:GetService("ReplicatedStorage")
+local http = game:GetService("HttpService")
 
-if not game:IsLoaded() then
-	pcall(function() game.Loaded:Wait() end)
-end
+local lp = plrs.LocalPlayer
+local lps = lp.PlayerScripts
+local ctrls = lps.Controllers
+local rmods = reps.Modules
 
-local Players = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local LocalPlayer = Players.LocalPlayer
+local elib = require(rmods:WaitForChild("EnumLibrary", 10))
+if elib then elib:WaitForEnumBuilder() end
+local clib = require(rmods:WaitForChild("CosmeticLibrary", 10))
+local ilib = require(rmods:WaitForChild("ItemLibrary", 10))
+local dctrl = require(ctrls:WaitForChild("PlayerDataController", 10))
+local coss = clib.Cosmetics
 
-local LOGO_ID = "rbxassetid://109176645065256"
-
-local function playLogoIntro()
-	if type(Drawing) ~= "table" or type(Drawing.new) ~= "function" then
-		return
-	end
+local cdata = dctrl.CurrentData
+if not cdata then
 	task.spawn(function()
-		local ok, img = pcall(function()
-			local d = Drawing.new("Image")
-			d.Visible = false
-			return d
-		end)
-		if not (ok and img) then return end
-
-		local okData, data = pcall(function()
-			return game:HttpGet(LOGO_ID)
-		end)
-		if not (okData and type(data) == "string" and #data > 0) then
-			pcall(function() img:Remove() end)
-			return
-		end
-
-		local cam = workspace.CurrentCamera
-		local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-		local size = Vector2.new(96, 96)
-
-		pcall(function()
-			img.Data = data
-			img.Size = size
-			img.Position = (vp - size) * 0.5
-			img.Transparency = 0
-			img.Visible = true
-		end)
-
-		task.wait(1.15)
-		pcall(function()
-			img.Visible = false
-			img:Remove()
-		end)
+		repeat task.wait() until dctrl.CurrentData
+		cdata = dctrl.CurrentData
 	end)
 end
 
-local function waitFor(getter, timeout)
-	local deadline = os.clock() + (timeout or 90)
-	while os.clock() < deadline do
-		local ok, val = pcall(getter)
-		if ok and val then
-			return val
-		end
-		task.wait(0.4)
-	end
+local equip, favs = {}, {}
+local cwep, vprof, lwep
+local lpname = lp.Name
+local fcache = {}
+
+local function banned(n)
+	if type(n) ~= "string" then return true end
+	return n:find("MISSING_") or n:find("Bubblegum") or n:find("Ragdoll") or n:find("Fall Apart") or n:find("Every Finisher Ever")
 end
 
-local PlayerScripts = LocalPlayer:WaitForChild("PlayerScripts")
-local mods = ReplicatedStorage:WaitForChild("Modules")
-
-local cosLib = waitFor(function() return require(mods:WaitForChild("CosmeticLibrary")) end)
-local itemLib = waitFor(function() return require(mods:WaitForChild("ItemLibrary")) end)
-local repClass = waitFor(function() return require(mods:WaitForChild("ReplicatedClass")) end)
-local vmClass = waitFor(function() return require(PlayerScripts.Modules.ClientReplicatedClasses.ClientFighter.ClientItem.ClientViewModel) end)
-local pdCtrl = waitFor(function() return require(PlayerScripts.Controllers.PlayerDataController) end)
-local vmAssets = PlayerScripts:WaitForChild("Assets"):WaitForChild("ViewModels")
-local vmModules = PlayerScripts:WaitForChild("Modules"):WaitForChild("ViewModels")
-
-local EQUIP_SLOTS = { Skin = true, Wrap = true, Charm = true, Finisher = true }
-local SCRIPTED_SLOTS = { Wrap = true, Charm = true }
-
-local alive = true
-local addedCosmetics = {}
-local savedCosmetics = getgenv().AveoraSavedCosmetics or {}
-getgenv().AveoraSavedCosmetics = savedCosmetics
-local swaps = {}
-local swapping = {}
-local moduleCache = {}
-local modelCache = {}
-
-local oldRepGet = getgenv().AveoraOrigRepGet or repClass.Get
-getgenv().AveoraOrigRepGet = oldRepGet
-local oldVmGet = getgenv().AveoraOrigVmGet or rawget(vmClass, "Get")
-getgenv().AveoraOrigVmGet = oldVmGet
-
-local function getPlayerData(key)
-	if not (pdCtrl and pdCtrl.CurrentData and type(pdCtrl.CurrentData.Get) == "function") then
-		return nil
-	end
-	local ok, v = pcall(pdCtrl.CurrentData.Get, pdCtrl.CurrentData, key)
-	return ok and v or nil
+local function toenum(n)
+	if not elib then return nil end
+	local ok, id = pcall(elib.ToEnum, elib, n)
+	return ok and id or nil
 end
 
-waitFor(function()
-	return getPlayerData("CosmeticInventory") and getPlayerData("WeaponInventory")
-end)
+local function clonecos(name, ctype, inv, favonly)
+	if banned(name) then return nil end
+	local base = coss[name]
+	if not base then return nil end
+	local d = table.clone(base)
+	d.Name = name
+	d.Type = d.Type or ctype
+	d.Seed = d.Seed or math.random(1, 1000000)
+	local eid = toenum(name)
+	if eid then d.Enum = eid d.ObjectID = d.ObjectID or eid end
+	if inv ~= nil then d.Inverted = inv end
+	if favonly ~= nil then d.OnlyUseFavorites = favonly end
+	return d
+end
 
-local function unlockAllInventory()
-	if not alive then return end
+local savef = "SkinChanger/config.json"
 
-	local inv = getPlayerData("CosmeticInventory")
-	if type(inv) == "table" and cosLib and type(cosLib.Cosmetics) == "table" then
-		for name in pairs(cosLib.Cosmetics) do
-			if inv[name] == nil then
-				inv[name] = true
-				addedCosmetics[name] = true
-			end
-		end
-	end
-
-	local weapList = getPlayerData("WeaponInventory")
-	if type(weapList) == "table" and itemLib and type(itemLib.Items) == "table" then
-		local existing = {}
-		for _, w in pairs(weapList) do
-			if type(w) == "table" and w.Name then
-				existing[w.Name] = true
-			end
-		end
-		for name in pairs(itemLib.Items) do
-			if not existing[name] then
-				table.insert(weapList, {
-					Name = name,
-					Level = 100,
-					Prestige = 5,
-					XP = 99999,
-					IsFavorited = false,
-				})
-			end
-		end
-	end
-
+local function savecfg()
+	if not writefile then return end
 	pcall(function()
-		LocalPlayer:SetAttribute("UnlockerEnabled", true)
-		LocalPlayer:SetAttribute("UnlockAllSkins", true)
-		LocalPlayer:SetAttribute("UnlockAll", true)
-		LocalPlayer:SetAttribute("AllSkinsUnlocked", true)
-	end)
-end
-
-local function findWeaponEntry(weapon)
-	local list = getPlayerData("WeaponInventory")
-	if type(list) ~= "table" then return nil end
-	for _, w in pairs(list) do
-		if type(w) == "table" and w.Name == weapon then
-			return w
-		end
-	end
-end
-
-local function isForeignFighter(object)
-	if type(object) ~= "table" then return false end
-	local item = rawget(object, "ClientItem") or object
-	local fighter = type(item) == "table" and rawget(item, "ClientFighter")
-	if type(fighter) ~= "table" then return false end
-	local owner = rawget(fighter, "Player")
-	return owner ~= nil and owner ~= LocalPlayer
-end
-
-local function hasForeignArgs(...)
-	for i = 1, math.min(select("#", ...), 3) do
-		if isForeignFighter((select(i, ...))) then
-			return true
-		end
-	end
-	return false
-end
-
-local function baseWeaponOf(name)
-	local c = cosLib and cosLib.Cosmetics and cosLib.Cosmetics[name]
-	if c and c.Type == "Skin" and c.ItemName then
-		return c.ItemName
-	end
-	return name
-end
-
-local function moduleOf(name)
-	if moduleCache[name] == nil then
-		local found = vmModules:FindFirstChild(name, true)
-		moduleCache[name] = (found and found:IsA("ModuleScript")) and found or false
-	end
-	return moduleCache[name] or nil
-end
-
-local function hasModel(name)
-	if modelCache[name] == nil then
-		modelCache[name] = vmAssets:FindFirstChild(name, true) ~= nil
-	end
-	return modelCache[name]
-end
-
-local function skinClassFor(weapon, skin)
-	local defaultModule = moduleOf(weapon)
-	local skinModule = skin and moduleOf(skin.Name)
-	if not (defaultModule and skinModule and hasModel(skin.Name)) then return nil end
-	local ok, skinClass = pcall(require, skinModule)
-	if ok and type(skinClass) == "table" and type(skinClass.new) == "function" then
-		return skinClass
-	end
-end
-
-local function wantedSkin(weapon)
-	local picks = savedCosmetics[weapon]
-	local skin = picks and picks.Skin
-	if not skin then return false end
-	if skinClassFor(weapon, skin) or (not moduleOf(skin.Name) and hasModel(skin.Name)) then
-		return skin.Name
-	end
-	return false
-end
-
-local function installSwap(weapon)
-	if swaps[weapon] then return end
-	local defaultModule = moduleOf(weapon)
-	if not defaultModule then return end
-	local ok, class = pcall(require, defaultModule)
-	if not ok or type(class) ~= "table" or type(class.new) ~= "function" then return end
-
-	local origNew = class.new
-	swaps[weapon] = { class = class, origNew = origNew, own = rawget(class, "new") ~= nil }
-
-	class.new = function(...)
-		local thread = coroutine.running()
-		local mine = alive and not swapping[thread] and not hasForeignArgs(...)
-		local picks = mine and savedCosmetics[weapon]
-		local skin = picks and picks.Skin
-		local skinClass = skin and skinClassFor(weapon, skin)
-
-		if skinClass then
-			swapping[thread] = { weapon = weapon, skin = skin.Name }
-			local built, object = pcall(skinClass.new, ...)
-			swapping[thread] = nil
-			if built and type(object) == "table" then
-				rawset(object, "_rivalsSkin", skin.Name)
-				return object
-			end
-		end
-
-		local object = origNew(...)
-		if mine and type(object) == "table" then
-			rawset(object, "_rivalsSkin", not skinClass and wantedSkin(weapon))
-		end
-		return object
-	end
-end
-
-local function rebuildHeld(weapon)
-	if not alive or type(getgc) ~= "function" then return end
-	local wanted = wantedSkin(weapon)
-	local okGc, list = pcall(getgc, true)
-	if not okGc or type(list) ~= "table" then return end
-	for _, obj in ipairs(list) do
-		if type(obj) == "table" and type(rawget(obj, "Data")) == "table" and rawget(obj, "Model") and not rawget(obj, "_destroyed") then
-			local item = rawget(obj, "ClientItem")
-			if type(item) == "table" and rawget(item, "ViewModel") == obj and baseWeaponOf(obj.Data.Name) == weapon and not isForeignFighter(obj)
-				and (rawget(obj, "_rivalsSkin") or false) ~= wanted then
-				local swap = swaps[weapon]
-				local class = (swap and swap.class) or getmetatable(obj)
-				local serial = rawget(obj, "_serial")
-				if type(class) == "table" and type(class.new) == "function" and serial then
-					pcall(function()
-						if type(setthreadidentity) == "function" then pcall(setthreadidentity, 2) end
-						local fresh = class.new(serial, item)
-						if type(fresh) == "table" then
-							if rawget(fresh, "_rivalsSkin") == nil then
-								rawset(fresh, "_rivalsSkin", wanted)
-							end
-							item.ViewModel = fresh
-							pcall(obj.Destroy, obj)
-						end
-					end)
+		local cfg = { equipped = {}, favorites = favs }
+		for wep, cos in equip do
+			local slot = {}
+			cfg.equipped[wep] = slot
+			for ct, cd in cos do
+				if cd and cd.Name and not banned(cd.Name) then
+					slot[ct] = { name = cd.Name, seed = cd.Seed, inverted = cd.Inverted }
 				end
 			end
 		end
-	end
+		makefolder("SkinChanger")
+		writefile(savef, http:JSONEncode(cfg))
+	end)
 end
 
-local function refreshHeld(weapon, slot)
-	if (slot ~= "Wrap" and slot ~= "Charm") or type(getgc) ~= "function" then return end
-	local okGc, list = pcall(getgc, true)
-	if not okGc or type(list) ~= "table" then return end
-	for _, obj in ipairs(list) do
-		if type(obj) == "table" and type(rawget(obj, "Data")) == "table" and rawget(obj, "ClientItem") and rawget(obj, "Model") and not rawget(obj, "_destroyed") and not isForeignFighter(obj) and baseWeaponOf(obj.Data.Name) == weapon then
-			local entry = savedCosmetics[weapon] and savedCosmetics[weapon][slot]
-			obj.Data[slot] = entry
-			local signal = obj._value_changed_events and obj._value_changed_events[slot]
-			if signal then
-				pcall(signal.Fire, signal, entry)
+local function loadcfg()
+	if not readfile or not isfile or not isfile(savef) then return end
+	pcall(function()
+		local cfg = http:JSONDecode(readfile(savef))
+		if cfg.equipped then
+			for wep, cos in cfg.equipped do
+				equip[wep] = {}
+				for ct, cd in cos do
+					if not banned(cd.name) then
+						local cl = clonecos(cd.name, ct, cd.inverted)
+						if cl then
+							cl.Seed = cd.seed
+							equip[wep][ct] = cl
+						end
+					end
+				end
 			end
-			if slot == "Wrap" and obj._UpdateWrap then
-				pcall(obj._UpdateWrap, obj)
-			end
+		end
+		favs = cfg.favorites or {}
+	end)
+end
+
+local finv = {}
+local function rebuildinv()
+	table.clear(finv)
+	for name in coss do
+		if not banned(name) then finv[name] = true end
+	end
+	for _, cos in equip do
+		for _, cd in cos do
+			if cd and cd.Name and not banned(cd.Name) then finv[cd.Name] = true end
 		end
 	end
 end
 
-local function equipCosmetic(weapon, slot, name, extra)
-	if not alive or not EQUIP_SLOTS[slot] or type(weapon) ~= "string" then return false end
-	unlockAllInventory()
+local wkeys = {
+	Level = 100,
+	Prestige = 5,
+	XP = 99999,
+	IsFavorited = false,
+	Unlocked = true,
+}
 
-	local entry = nil
-	if name ~= nil and name ~= "" and name ~= "Default" and name ~= "None" then
-		entry = {
-			Name = name,
-			Inverted = (slot == "Wrap" and type(extra) == "table" and extra.IsInverted) or nil,
-		}
-	end
-
-	local w = findWeaponEntry(weapon)
-	if w then
-		w[slot] = entry
-	end
-
-	savedCosmetics[weapon] = savedCosmetics[weapon] or {}
-	savedCosmetics[weapon][slot] = entry
-
-	if slot == "Skin" then
-		installSwap(weapon)
-		task.spawn(rebuildHeld, weapon)
-	else
-		refreshHeld(weapon, slot)
-	end
-	return true
-end
-
-repClass.Get = function(self, key)
-	if alive and EQUIP_SLOTS[key] and not isForeignFighter(self) then
-		local data = rawget(self, "Data")
-		local picks = data and savedCosmetics[baseWeaponOf(data.Name)]
-		local entry = picks and picks[key]
-		if entry ~= nil then
-			return entry
-		end
-		if data and data.Name ~= nil and SCRIPTED_SLOTS[key] then
-			return nil
-		end
-	end
-	return oldRepGet(self, key)
-end
-
-vmClass.Get = function(self, key)
-	if alive and key == "Name" and not isForeignFighter(self) then
-		local data = rawget(self, "Data")
-		if data then
-			local weapon = baseWeaponOf(data.Name)
-			local active = swapping[coroutine.running()]
-			if active and active.weapon == weapon then
-				return active.skin
-			end
-			local picks = savedCosmetics[weapon]
-			local skin = picks and picks.Skin
-			if skin and not moduleOf(skin.Name) and hasModel(skin.Name) and (data.Name == weapon or not moduleOf(data.Name)) then
-				return skin.Name
+local function buildweps(data)
+	local res = {}
+	local seen = {}
+	if data then
+		for k, w in data do
+			if type(w) == "table" and w.Name then
+				local copy = table.clone(w)
+				for key, val in wkeys do
+					if copy[key] == nil then copy[key] = val end
+				end
+				local weq = equip[w.Name]
+				if weq then for ct, cd in weq do copy[ct] = cd end end
+				res[k] = copy
+				seen[w.Name] = true
+			else
+				res[k] = w
 			end
 		end
 	end
-	local fallback = oldVmGet or repClass.Get
-	if type(fallback) == "function" then
-		return fallback(self, key)
+	if ilib and ilib.Items then
+		for name in ilib.Items do
+			if not seen[name] then
+				local entry = {
+					Name = name,
+					Level = wkeys.Level,
+					Prestige = wkeys.Prestige,
+					XP = wkeys.XP,
+					IsFavorited = wkeys.IsFavorited,
+					Unlocked = wkeys.Unlocked,
+				}
+				local weq = equip[name]
+				if weq then for ct, cd in weq do entry[ct] = cd end end
+				table.insert(res, entry)
+			end
+		end
+	end
+	return res
+end
+
+rebuildinv()
+
+local oget = dctrl.Get
+dctrl.Get = function(self, key)
+	local data = oget(self, key)
+	if key == "CosmeticInventory" then
+		local proxy = {}
+		if data then for k, v in data do if not banned(k) then proxy[k] = v end end end
+		for name in finv do proxy[name] = true end
+		return proxy
+	end
+	if key == "WeaponInventory" then
+		return buildweps(data)
+	end
+	if key == "FavoritedCosmetics" then
+		local res = data and table.clone(data) or {}
+		for wep, fv in favs do
+			local slot = res[wep] or {}
+			res[wep] = slot
+			for name, isfav in fv do
+				if not banned(name) then slot[name] = isfav end
+			end
+		end
+		return res
+	end
+	return data
+end
+
+local ogetwep = dctrl.GetWeaponData
+dctrl.GetWeaponData = function(self, wname)
+	local data = ogetwep(self, wname)
+	local merged = data and table.clone(data) or {}
+	merged.Name = wname
+	for key, val in wkeys do
+		if merged[key] == nil then merged[key] = val end
+	end
+	local weq = equip[wname]
+	if weq then for ct, cd in weq do merged[ct] = cd end end
+	return merged
+end
+
+local function saferep(key)
+	pcall(function()
+		if not cdata and dctrl.CurrentData then cdata = dctrl.CurrentData end
+		if cdata then cdata:Replicate(key) end
+	end)
+end
+
+local fctrl
+pcall(function() fctrl = require(ctrls:WaitForChild("FighterController", 10)) end)
+
+local function getewep()
+	if not fctrl then return nil end
+	local fighter = fctrl:GetFighter(lp)
+	if not fighter or not fighter.Items then return nil end
+	for _, item in fighter.Items do
+		if item.IsEquipped then return item.Name end
 	end
 	return nil
 end
 
-local equipRem = ReplicatedStorage:FindFirstChild("Remotes")
-equipRem = equipRem and equipRem:FindFirstChild("Data") and equipRem.Data:FindFirstChild("EquipCosmetic")
+if hookmetamethod then
+	local rems = reps:FindFirstChild("Remotes")
+	local drems = rems and rems:FindFirstChild("Data")
+	local eqrem = drems and drems:FindFirstChild("EquipCosmetic")
+	local favrem = drems and drems:FindFirstChild("FavoriteCosmetic")
+	local rrems = rems and rems:FindFirstChild("Replication")
+	local frems = rrems and rrems:FindFirstChild("Fighter")
+	local uirem = frems and frems:FindFirstChild("UseItem")
 
-getgenv().AveoraEquipHandler = function(self, ...)
-	if not alive or not equipRem or self ~= equipRem then return false end
-	local weapon, slot, name, extra = ...
-	if not EQUIP_SLOTS[slot] then return false end
-	if name ~= nil and cosLib and type(cosLib.Cosmetics) == "table" and not cosLib.Cosmetics[name] then
-		return false
-	end
-	return equipCosmetic(weapon, slot, name, extra)
-end
+	if eqrem then
+		local oncall
+		oncall = hookmetamethod(game, "__namecall", function(self, ...)
+			if getnamecallmethod() ~= "FireServer" then return oncall(self, ...) end
+			local args = { ... }
 
-if type(hookmetamethod) == "function" and type(newcclosure) == "function" and type(getnamecallmethod) == "function" and not getgenv().AveoraNamecallHook then
-	local origNc
-	origNc = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
-		local handler = getgenv().AveoraEquipHandler
-		local isCaller = false
-		if type(checkcaller) == "function" then
-			local okC, resC = pcall(checkcaller)
-			if okC then isCaller = resC end
-		end
-		if handler and not isCaller and getnamecallmethod() == "FireServer" and handler(self, ...) then
-			return
-		end
-		return origNc(self, ...)
-	end))
-	getgenv().AveoraNamecallHook = origNc
-end
+			if uirem and self == uirem and fctrl then
+				pcall(function()
+					local fighter = fctrl:GetFighter(lp)
+					if fighter and fighter.Items then
+						local oid = args[1]
+						for _, item in fighter.Items do
+							if item:Get("ObjectID") == oid then
+								lwep = item.Name
+								break
+							end
+						end
+					end
+				end)
+			end
 
-getgenv().AveoraUnlockCleanup = function()
-	alive = false
-	getgenv().AveoraEquipHandler = nil
-	repClass.Get = oldRepGet
-	if oldVmGet then vmClass.Get = oldVmGet end
-	for _, swap in pairs(swaps) do
-		pcall(function()
-			swap.class.new = swap.own and swap.origNew or nil
+			if self == eqrem then
+				local wname, ctype, cname, opts = args[1], args[2], args[3], args[4] or {}
+				if not cname or cname == "None" or cname == "" then
+					equip[wname] = equip[wname] or {}
+					equip[wname][ctype] = nil
+					if not next(equip[wname]) then equip[wname] = nil end
+					rebuildinv()
+					task.defer(function()
+						saferep("WeaponInventory")
+						task.wait(0.2)
+						savecfg()
+					end)
+					return oncall(self, ...)
+				end
+				if banned(cname) then return oncall(self, ...) end
+				local rdata = oget(dctrl, "CosmeticInventory")
+				if rdata and type(rdata[cname]) ~= "boolean" and rdata[cname] ~= nil then
+					return oncall(self, ...)
+				end
+				equip[wname] = equip[wname] or {}
+				local cloned = clonecos(cname, ctype, opts.IsInverted, opts.OnlyUseFavorites)
+				if cloned then equip[wname][ctype] = cloned end
+				if ctype == "Finisher" then fcache[wname] = cname end
+				rebuildinv()
+				task.defer(function()
+					saferep("WeaponInventory")
+					task.wait(0.2)
+					savecfg()
+				end)
+				return
+			end
+
+			if self == favrem then
+				local fwep, fname, fstate = args[1], args[2], args[3]
+				if not fname or fname == "None" or fname == "" then return oncall(self, ...) end
+				if banned(fname) then return oncall(self, ...) end
+				favs[fwep] = favs[fwep] or {}
+				favs[fwep][fname] = fstate or nil
+				savecfg()
+				task.spawn(saferep, "FavoritedCosmetics")
+				return
+			end
+
+			return oncall(self, ...)
 		end)
 	end
-	table.clear(swaps)
-	local inv = getPlayerData("CosmeticInventory")
-	if type(inv) == "table" then
-		for name in pairs(addedCosmetics) do
-			inv[name] = nil
-		end
-	end
-	getgenv().AveoraUnlockCleanup = nil
 end
 
-playLogoIntro()
-unlockAllInventory()
+local citem
+pcall(function() citem = require(lps.Modules.ClientReplicatedClasses.ClientFighter.ClientItem) end)
 
-for weapon, picks in pairs(savedCosmetics) do
-	local w = findWeaponEntry(weapon)
-	if w then
-		for slot, entry in pairs(picks) do
-			if EQUIP_SLOTS[slot] then
-				w[slot] = entry
+if citem and citem._CreateViewModel then
+	local ocvm = citem._CreateViewModel
+	citem._CreateViewModel = function(self, vmref)
+		local wname = self.Name
+		local wplr = self.ClientFighter and self.ClientFighter.Player
+		cwep = (wplr == lp) and wname or nil
+		if wplr == lp and equip[wname] and equip[wname].Skin and vmref then
+			local skin = equip[wname].Skin
+			local dk = self:ToEnum("Data")
+			if vmref[dk] then
+				vmref[dk][self:ToEnum("Skin")] = skin
+				vmref[dk][self:ToEnum("Name")] = skin.Name
+			elseif vmref.Data then
+				vmref.Data.Skin = skin
+				vmref.Data.Name = skin.Name
 			end
 		end
+		local res = ocvm(self, vmref)
+		cwep = nil
+		return res
 	end
-	if picks.Skin then
-		installSwap(weapon)
-		task.spawn(rebuildHeld, weapon)
+end
+
+local vmmod = lps.Modules.ClientReplicatedClasses.ClientFighter.ClientItem:FindFirstChild("ClientViewModel")
+if vmmod then
+	local cvm = require(vmmod)
+	if cvm.GetWrap then
+		local ogw = cvm.GetWrap
+		cvm.GetWrap = function(self)
+			local ci = self.ClientItem
+			local wname = ci and ci.Name
+			local wplr = ci and ci.ClientFighter and ci.ClientFighter.Player
+			local weq = wname and wplr == lp and equip[wname]
+			return (weq and weq.Wrap) or ogw(self)
+		end
 	end
-	refreshHeld(weapon, "Wrap")
-	refreshHeld(weapon, "Charm")
+	local onew = cvm.new
+	cvm.new = function(rdata, cliitm)
+		local wplr = cliitm.ClientFighter and cliitm.ClientFighter.Player
+		local wname = cwep or cliitm.Name
+		if wplr == lp and equip[wname] then
+			local rcls = require(reps.Modules.ReplicatedClass)
+			local dk = rcls:ToEnum("Data")
+			rdata[dk] = rdata[dk] or {}
+			local cos = equip[wname]
+			local slot = rdata[dk]
+			if cos.Skin then slot[rcls:ToEnum("Skin")] = cos.Skin end
+			if cos.Wrap then slot[rcls:ToEnum("Wrap")] = cos.Wrap end
+			if cos.Charm then slot[rcls:ToEnum("Charm")] = cos.Charm end
+		end
+		local res = onew(rdata, cliitm)
+		if wplr == lp and equip[wname] and equip[wname].Wrap and res._UpdateWrap then
+			res:_UpdateWrap()
+			task.delay(0.1, function() if not res._destroyed then res:_UpdateWrap() end end)
+		end
+		return res
+	end
+end
+
+local ogvi = ilib.GetViewModelImageFromWeaponData
+ilib.GetViewModelImageFromWeaponData = function(self, wdata, hires)
+	if not wdata then return ogvi(self, wdata, hires) end
+	local wname = wdata.Name
+	local weq = equip[wname]
+	if weq and weq.Skin and (wdata.Skin == weq.Skin or vprof == lp) then
+		local sinfo = self.ViewModels[weq.Skin.Name]
+		if sinfo then return sinfo[hires and "ImageHighResolution" or "Image"] or sinfo.Image end
+	end
+	return ogvi(self, wdata, hires)
+end
+
+pcall(function()
+	local vpmod = require(lps.Modules.Pages.ViewProfile)
+	if vpmod and vpmod.Fetch then
+		local ofetch = vpmod.Fetch
+		vpmod.Fetch = function(self, tplr)
+			vprof = tplr
+			return ofetch(self, tplr)
+		end
+	end
+end)
+
+local cent
+pcall(function() cent = require(lps.Modules.ClientReplicatedClasses.ClientEntity) end)
+
+if cent and cent._PlayFinisher then
+	local ofin = cent._PlayFinisher
+	cent._PlayFinisher = function(self, fname, ...)
+		local ewep = getewep()
+		local tfin = ewep and (fcache[ewep] or (equip[ewep] and equip[ewep].Finisher and equip[ewep].Finisher.Name))
+		return ofin(self, tfin or fname, ...)
+	end
+end
+
+loadcfg()
+rebuildinv()
+
+for wname, wdata in equip do
+	if wdata.Finisher and wdata.Finisher.Name then
+		fcache[wname] = wdata.Finisher.Name
+	end
 end
