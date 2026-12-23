@@ -1,730 +1,348 @@
--- PARTIE 1/2 - TOUT SAUF FINISHERS
-local Players = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local HttpService = game:GetService("HttpService")
-local player = Players.LocalPlayer
-local playerScripts = player.PlayerScripts
-local controllers = playerScripts.Controllers
-local EnumLibrary = require(ReplicatedStorage.Modules:WaitForChild("EnumLibrary", 10))
-if EnumLibrary then EnumLibrary:WaitForEnumBuilder() end
-local CosmeticLibrary = require(ReplicatedStorage.Modules:WaitForChild("CosmeticLibrary", 10))
-local ItemLibrary = require(ReplicatedStorage.Modules:WaitForChild("ItemLibrary", 10))
-local DataController = require(controllers:WaitForChild("PlayerDataController", 10))
-local equipped, favorites = {}, {}
-local constructingWeapon, viewingProfile = nil, nil
-local lastUsedWeapon = nil
-
--- NOTIFICAÇÃO
-local NotificationLib = loadstring(game:HttpGet("https://raw.githubusercontent.com/ScriptssForRoblox/Notifica/refs/heads/main/gold_lib.lua"))()
-if NotificationLib then
-    NotificationLib:Notify("UnlockAll iniciado", "Todas os cosméticos (exceto Finishers) foram desbloqueados!", 5)
+if getgenv().RivalsCosmeticsCleanup then
+    pcall(getgenv().RivalsCosmeticsCleanup)
 end
 
-local function cloneCosmetic(name, cosmeticType, options)
-    local base = CosmeticLibrary.Cosmetics[name]
-    if not base then return nil end
-    local data = {}
-    for key, value in pairs(base) do data[key] = value end
-    data.Name = name
-    data.Type = data.Type or cosmeticType
-    data.Seed = data.Seed or math.random(1, 1000000)
-    if EnumLibrary then
-        local success, enumId = pcall(EnumLibrary.ToEnum, EnumLibrary, name)
-        if success and enumId then data.Enum, data.ObjectID = enumId, data.ObjectID or enumId end
-    end
-    if options then
-        if options.inverted ~= nil then data.Inverted = options.inverted end
-        if options.favoritesOnly ~= nil then data.OnlyUseFavorites = options.favoritesOnly end
-    end
-    return data
+if not game:IsLoaded() then
+    game.Loaded:Wait()
 end
 
-local saveFile = "unlockall/config.json"
-local function saveConfig()
-    if not writefile then return end
-    pcall(function()
-        local config = {equipped = {}, favorites = favorites}
-        for weapon, cosmetics in pairs(equipped) do
-            config.equipped[weapon] = {}
-            for cosmeticType, cosmeticData in pairs(cosmetics) do
-                if cosmeticData and cosmeticData.Name then
-                    config.equipped[weapon][cosmeticType] = {
-                        name = cosmeticData.Name, seed = cosmeticData.Seed, inverted = cosmeticData.Inverted
-                    }
-                end
-            end
+local rs = game:GetService("ReplicatedStorage")
+local http = game:GetService("HttpService")
+local plr = game:GetService("Players").LocalPlayer
+
+local function waitFor(getter)
+    local deadline = os.clock() + 90
+    while os.clock() < deadline do
+        local ok, value = pcall(getter)
+        if ok and value then
+            return value
         end
-        makefolder("unlockall")
-        writefile(saveFile, HttpService:JSONEncode(config))
+        task.wait(0.5)
+    end
+end
+
+local scripts = plr:WaitForChild("PlayerScripts")
+local lib = waitFor(function() return require(rs.Modules.CosmeticLibrary) end)
+local replicated = waitFor(function() return require(rs.Modules.ReplicatedClass) end)
+local vmClass = waitFor(function() return require(scripts.Modules.ClientReplicatedClasses.ClientFighter.ClientItem.ClientViewModel) end)
+local pdc = waitFor(function() return require(scripts.Controllers.PlayerDataController) end)
+local viewModels = waitFor(function() return scripts.Assets.ViewModels end)
+local classes = waitFor(function() return scripts.Modules.ViewModels end)
+local equipRemote = waitFor(function() return rs.Remotes.Data.EquipCosmetic end)
+
+if not (lib and replicated and vmClass and pdc and viewModels and classes and equipRemote) then
+    warn("Rivals Cosmetics: game modules not ready")
+    return
+end
+
+local folder = "Cryptic Hub"
+local file = folder .. "/Rivals Cosmetics.json"
+local slots = { Skin = true, Wrap = true, Charm = true, Finisher = true }
+local scripted = { Wrap = true, Charm = true }
+local added = {}
+local saved = {}
+local alive = true
+local swaps = {}
+local swapping = {}
+local moduleCache = {}
+local modelCache = {}
+local oldGet = replicated.Get
+local oldVmGet = rawget(vmClass, "Get")
+
+local function get(key)
+    local ok, v = pcall(pdc.CurrentData.Get, pdc.CurrentData, key)
+    return ok and v or nil
+end
+
+waitFor(function() return get("CosmeticInventory") and get("WeaponInventory") end)
+
+local function flush()
+    pcall(function()
+        if not isfolder(folder) then
+            makefolder(folder)
+        end
+        writefile(file, http:JSONEncode(saved))
     end)
 end
 
-local function loadConfig()
-    if not readfile or not isfile or not isfile(saveFile) then return end
-    pcall(function()
-        local config = HttpService:JSONDecode(readfile(saveFile))
-        if config.equipped then
-            for weapon, cosmetics in pairs(config.equipped) do
-                equipped[weapon] = {}
-                for cosmeticType, cosmeticData in pairs(cosmetics) do
-                    local cloned = cloneCosmetic(cosmeticData.name, cosmeticType, {inverted = cosmeticData.inverted})
-                    if cloned then cloned.Seed = cosmeticData.seed equipped[weapon][cosmeticType] = cloned end
+local function find(weapon)
+    local list = get("WeaponInventory")
+    if not list then return end
+    for _, w in pairs(list) do
+        if w.Name == weapon then
+            return w
+        end
+    end
+end
+
+local inv = get("CosmeticInventory")
+for name in pairs(lib.Cosmetics) do
+    if inv and inv[name] == nil then
+        inv[name] = true
+        added[name] = true
+    end
+end
+
+pcall(function()
+    if isfile(file) then
+        saved = http:JSONDecode(readfile(file))
+    end
+end)
+
+for weapon, picks in pairs(saved) do
+    local w = find(weapon)
+    if w then
+        for slot, entry in pairs(picks) do
+            if slots[slot] and lib.Cosmetics[entry.Name] then
+                w[slot] = entry
+            end
+        end
+    end
+end
+
+local function foreignFighter(object)
+    if type(object) ~= "table" then return false end
+    local item = rawget(object, "ClientItem") or object
+    local fighter = type(item) == "table" and rawget(item, "ClientFighter")
+    if type(fighter) ~= "table" then return false end
+    local owner = rawget(fighter, "Player")
+    return owner ~= nil and owner ~= plr
+end
+
+local function foreignArgs(...)
+    for i = 1, math.min(select("#", ...), 3) do
+        if foreignFighter((select(i, ...))) then
+            return true
+        end
+    end
+    return false
+end
+
+local function baseOf(name)
+    local cosmetic = lib.Cosmetics[name]
+    if cosmetic and cosmetic.Type == "Skin" and cosmetic.ItemName then
+        return cosmetic.ItemName
+    end
+    return name
+end
+
+local function moduleOf(name)
+    local cached = moduleCache[name]
+    if cached == nil then
+        local found = classes:FindFirstChild(name, true)
+        cached = found and found:IsA("ModuleScript") and found or false
+        moduleCache[name] = cached
+    end
+    return cached or nil
+end
+
+local function hasModel(name)
+    local cached = modelCache[name]
+    if cached == nil then
+        cached = viewModels:FindFirstChild(name, true) ~= nil
+        modelCache[name] = cached
+    end
+    return cached
+end
+
+local function skinClassFor(weapon, skin)
+    local defaultModule = moduleOf(weapon)
+    local skinModule = skin and moduleOf(skin.Name)
+    if not (defaultModule and skinModule and hasModel(skin.Name)) then return end
+    if skinModule.Parent ~= defaultModule.Parent and skinModule.Parent ~= defaultModule then return end
+    local loaded, skinClass = pcall(require, skinModule)
+    if loaded and type(skinClass) == "table" and type(skinClass.new) == "function" then
+        return skinClass
+    end
+end
+
+local function wantedSkin(weapon)
+    local picks = saved[weapon]
+    local skin = picks and picks.Skin
+    if not skin then return false end
+    if skinClassFor(weapon, skin) or (not moduleOf(skin.Name) and hasModel(skin.Name)) then
+        return skin.Name
+    end
+    return false
+end
+
+local function installSwap(weapon)
+    if swaps[weapon] then return end
+    local defaultModule = moduleOf(weapon)
+    if not defaultModule then return end
+    local ok, class = pcall(require, defaultModule)
+    if not ok or type(class) ~= "table" or type(class.new) ~= "function" then return end
+    local origNew = class.new
+    swaps[weapon] = { class = class, origNew = origNew, own = rawget(class, "new") ~= nil }
+    class.new = function(...)
+        local thread = coroutine.running()
+        local mine = alive and not swapping[thread] and not foreignArgs(...)
+        local picks = mine and saved[weapon]
+        local skin = picks and picks.Skin
+        local skinClass = skin and skinClassFor(weapon, skin)
+        if skinClass then
+            swapping[thread] = { weapon = weapon, skin = skin.Name }
+            local built, object = pcall(skinClass.new, ...)
+            swapping[thread] = nil
+            if built then
+                if type(object) == "table" then
+                    rawset(object, "_rivalsSkin", skin.Name)
                 end
+                return object
             end
         end
-        favorites = config.favorites or {}
-    end)
-end
-
--- ==================== VERSION SKINS ====================
-CosmeticLibrary.OwnsCosmeticNormally = function(self, inventory, name, weapon)
-    local cosmetic = CosmeticLibrary.Cosmetics[name]
-    if cosmetic and cosmetic.Type == "Skin" then return true end
-    return false
-end
-
-CosmeticLibrary.OwnsCosmeticUniversally = function(self, inventory, name, weapon)
-    local cosmetic = CosmeticLibrary.Cosmetics[name]
-    if cosmetic and cosmetic.Type == "Skin" then return true end
-    return false
-end
-
-CosmeticLibrary.OwnsCosmeticForWeapon = function(self, inventory, name, weapon)
-    local cosmetic = CosmeticLibrary.Cosmetics[name]
-    if cosmetic and cosmetic.Type == "Skin" then return true end
-    return false
-end
-
-local originalOwnsCosmetic = CosmeticLibrary.OwnsCosmetic
-CosmeticLibrary.OwnsCosmetic = function(self, inventory, name, weapon)
-    if name:find("MISSING_") then return originalOwnsCosmetic(self, inventory, name, weapon) end
-    local cosmetic = CosmeticLibrary.Cosmetics[name]
-    -- EXCLURE LES FINISHERS
-    if cosmetic and cosmetic.Type == "Skin" then return true end
-    return originalOwnsCosmetic(self, inventory, name, weapon)
-end
-
-local originalGet = DataController.Get
-DataController.Get = function(self, key)
-    local data = originalGet(self, key)
-    if key == "CosmeticInventory" then
-        local proxy = {}
-        if data then for k, v in pairs(data) do 
-            local cosmetic = CosmeticLibrary.Cosmetics[k]
-            -- EXCLURE LES FINISHERS
-            if cosmetic and cosmetic.Type == "Skin" then proxy[k] = v end
-        end end
-        return setmetatable(proxy, {__index = function(t, k)
-            local cosmetic = CosmeticLibrary.Cosmetics[k]
-            -- EXCLURE LES FINISHERS
-            if cosmetic and cosmetic.Type == "Skin" then return true end
-            return nil
-        end})
-    end
-    if key == "FavoritedCosmetics" then
-        local result = data and table.clone(data) or {}
-        for weapon, favs in pairs(favorites) do
-            result[weapon] = result[weapon] or {}
-            for name, isFav in pairs(favs) do 
-                local cosmetic = CosmeticLibrary.Cosmetics[name]
-                if cosmetic and cosmetic.Type == "Skin" then result[weapon][name] = isFav end
-            end
+        local object = origNew(...)
+        if mine and type(object) == "table" then
+            rawset(object, "_rivalsSkin", not skinClass and wantedSkin(weapon))
         end
-        return result
+        return object
     end
-    return data
 end
 
-local originalGetWeaponData = DataController.GetWeaponData
-DataController.GetWeaponData = function(self, weaponName)
-    local data = originalGetWeaponData(self, weaponName)
-    if not data then return nil end
-    local merged = {}
-    for key, value in pairs(data) do merged[key] = value end
-    merged.Name = weaponName
-    if equipped[weaponName] then
-        for cosmeticType, cosmeticData in pairs(equipped[weaponName]) do 
-            if cosmeticType == "Skin" then merged[cosmeticType] = cosmeticData end
-        end
-    end
-    return merged
-end
-
-local FighterController
-pcall(function() FighterController = require(controllers:WaitForChild("FighterController", 10)) end)
-
-if hookmetamethod then
-    local remotes = ReplicatedStorage:FindFirstChild("Remotes")
-    local dataRemotes = remotes and remotes:FindFirstChild("Data")
-    local equipRemote = dataRemotes and dataRemotes:FindFirstChild("EquipCosmetic")
-    local favoriteRemote = dataRemotes and dataRemotes:FindFirstChild("FavoriteCosmetic")
-    local replicationRemotes = remotes and remotes:FindFirstChild("Replication")
-    local fighterRemotes = replicationRemotes and replicationRemotes:FindFirstChild("Fighter")
-    local useItemRemote = fighterRemotes and fighterRemotes:FindFirstChild("UseItem")
-    
-    if equipRemote then
-        local oldNamecall
-        oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-            if getnamecallmethod() ~= "FireServer" then return oldNamecall(self, ...) end
-            local args = {...}
-            if useItemRemote and self == useItemRemote then
-                local objectID = args[1]
-                if FighterController then
+local function rebuildHeld(weapon)
+    if not alive then return end
+    local wanted = wantedSkin(weapon)
+    for _, obj in ipairs(getgc(true)) do
+        if type(obj) == "table" and type(rawget(obj, "Data")) == "table" and rawget(obj, "Model") and not rawget(obj, "_destroyed") then
+            local item = rawget(obj, "ClientItem")
+            if type(item) == "table" and rawget(item, "ViewModel") == obj and baseOf(obj.Data.Name) == weapon and not foreignFighter(obj)
+                and (rawget(obj, "_rivalsSkin") or false) ~= wanted then
+                local swap = swaps[weapon]
+                local class = swap and swap.class or getmetatable(obj)
+                local serial = rawget(obj, "_serial")
+                if type(class) == "table" and type(class.new) == "function" and serial then
                     pcall(function()
-                        local fighter = FighterController:GetFighter(player)
-                        if fighter and fighter.Items then
-                            for _, item in pairs(fighter.Items) do
-                                if item:Get("ObjectID") == objectID then lastUsedWeapon = item.Name break end
+                        if setthreadidentity then setthreadidentity(2) end
+                        local fresh = class.new(serial, item)
+                        if type(fresh) == "table" then
+                            if rawget(fresh, "_rivalsSkin") == nil then
+                                rawset(fresh, "_rivalsSkin", wanted)
                             end
+                            item.ViewModel = fresh
+                            pcall(obj.Destroy, obj)
                         end
                     end)
                 end
             end
-            if self == equipRemote then
-                local weaponName, cosmeticType, cosmeticName, options = args[1], args[2], args[3], args[4] or {}
-                -- EXCLURE LES FINISHERS
-                if cosmeticType ~= "Skin" then return oldNamecall(self, ...) end
-                if cosmeticName and cosmeticName ~= "None" and cosmeticName ~= "" then
-                    local inventory = DataController:Get("CosmeticInventory")
-                    if inventory and rawget(inventory, cosmeticName) then return oldNamecall(self, ...) end
-                end
-                equipped[weaponName] = equipped[weaponName] or {}
-                if not cosmeticName or cosmeticName == "None" or cosmeticName == "" then
-                    equipped[weaponName][cosmeticType] = nil
-                    if not next(equipped[weaponName]) then equipped[weaponName] = nil end
-                else
-                    local cloned = cloneCosmetic(cosmeticName, cosmeticType, {inverted = options.IsInverted, favoritesOnly = options.OnlyUseFavorites})
-                    if cloned then equipped[weaponName][cosmeticType] = cloned end
-                end
-                task.defer(function()
-                    pcall(function() DataController.CurrentData:Replicate("WeaponInventory") end)
-                    task.wait(0.2)
-                    saveConfig()
-                end)
-                return
-            end
-            if self == favoriteRemote then
-                local cosmetic = CosmeticLibrary.Cosmetics[args[2]]
-                if cosmetic and cosmetic.Type == "Skin" then
-                    favorites[args[1]] = favorites[args[1]] or {}
-                    favorites[args[1]][args[2]] = args[3] or nil
-                    saveConfig()
-                    task.spawn(function() pcall(function() DataController.CurrentData:Replicate("FavoritedCosmetics") end) end)
-                end
-                return
-            end
-            return oldNamecall(self, ...)
-        end)
-    end
-end
-
-local ClientItem
-pcall(function() ClientItem = require(player.PlayerScripts.Modules.ClientReplicatedClasses.ClientFighter.ClientItem) end)
-
-if ClientItem and ClientItem._CreateViewModel then
-    local originalCreateViewModel = ClientItem._CreateViewModel
-    ClientItem._CreateViewModel = function(self, viewmodelRef)
-        local weaponName = self.Name
-        local weaponPlayer = self.ClientFighter and self.ClientFighter.Player
-        constructingWeapon = (weaponPlayer == player) and weaponName or nil
-        if weaponPlayer == player and equipped[weaponName] and equipped[weaponName].Skin and viewmodelRef then
-            local dataKey, skinKey, nameKey = self:ToEnum("Data"), self:ToEnum("Skin"), self:ToEnum("Name")
-            if viewmodelRef[dataKey] then
-                viewmodelRef[dataKey][skinKey] = equipped[weaponName].Skin
-                viewmodelRef[dataKey][nameKey] = equipped[weaponName].Skin.Name
-            elseif viewmodelRef.Data then
-                viewmodelRef.Data.Skin = equipped[weaponName].Skin
-                viewmodelRef.Data.Name = equipped[weaponName].Skin.Name
-            end
         end
-        local result = originalCreateViewModel(self, viewmodelRef)
-        constructingWeapon = nil
-        return result
     end
 end
 
-local viewModelModule = player.PlayerScripts.Modules.ClientReplicatedClasses.ClientFighter.ClientItem:FindFirstChild("ClientViewModel")
-if viewModelModule then
-    local ClientViewModel = require(viewModelModule)
-    local originalNew = ClientViewModel.new
-    ClientViewModel.new = function(replicatedData, clientItem)
-        local weaponPlayer = clientItem.ClientFighter and clientItem.ClientFighter.Player
-        local weaponName = constructingWeapon or clientItem.Name
-        if weaponPlayer == player and equipped[weaponName] then
-            local ReplicatedClass = require(ReplicatedStorage.Modules.ReplicatedClass)
-            local dataKey = ReplicatedClass:ToEnum("Data")
-            replicatedData[dataKey] = replicatedData[dataKey] or {}
-            local cosmetics = equipped[weaponName]
-            if cosmetics.Skin then replicatedData[dataKey][ReplicatedClass:ToEnum("Skin")] = cosmetics.Skin end
+for weapon, picks in pairs(saved) do
+    if picks.Skin then
+        installSwap(weapon)
+    end
+end
+
+replicated.Get = function(self, key)
+    if alive and slots[key] and not foreignFighter(self) then
+        local data = rawget(self, "Data")
+        local picks = data and saved[baseOf(data.Name)]
+        local entry = picks and picks[key]
+        if entry ~= nil then
+            return entry
         end
-        local result = originalNew(replicatedData, clientItem)
-        return result
-    end
-end
-
-local originalGetViewModelImage = ItemLibrary.GetViewModelImageFromWeaponData
-ItemLibrary.GetViewModelImageFromWeaponData = function(self, weaponData, highRes)
-    if not weaponData then return originalGetViewModelImage(self, weaponData, highRes) end
-    local weaponName = weaponData.Name
-    local shouldShowSkin = (weaponData.Skin and equipped[weaponName] and weaponData.Skin == equipped[weaponName].Skin) or (viewingProfile == player and equipped[weaponName] and equipped[weaponName].Skin)
-    if shouldShowSkin and equipped[weaponName] and equipped[weaponName].Skin then
-        local skinInfo = self.ViewModels[equipped[weaponName].Skin.Name]
-        if skinInfo then return skinInfo[highRes and "ImageHighResolution" or "Image"] or skinInfo.Image end
-    end
-    return originalGetViewModelImage(self, weaponData, highRes)
-end
-
--- ==================== VERSION CHARMS ====================
-local originalOwnsCosmeticCharm = CosmeticLibrary.OwnsCosmetic
-CosmeticLibrary.OwnsCosmetic = function(self, inventory, name, weapon)
-    if name:find("MISSING_") then return originalOwnsCosmeticCharm(self, inventory, name, weapon) end
-    local cosmetic = CosmeticLibrary.Cosmetics[name]
-    -- EXCLURE LES FINISHERS
-    if cosmetic and (cosmetic.Type == "Charm" or name:lower():find("charm")) then return true end
-    return originalOwnsCosmeticCharm(self, inventory, name, weapon)
-end
-
-local originalGetCharm = DataController.Get
-DataController.Get = function(self, key)
-    local data = originalGetCharm(self, key)
-    if key == "CosmeticInventory" then
-        local proxy = {}
-        if data then for k, v in pairs(data) do 
-            local cosmetic = CosmeticLibrary.Cosmetics[k]
-            -- EXCLURE LES FINISHERS
-            if cosmetic and (cosmetic.Type == "Charm" or k:lower():find("charm")) then proxy[k] = v end
-        end end
-        return setmetatable(proxy, {__index = function(t, k)
-            local cosmetic = CosmeticLibrary.Cosmetics[k]
-            -- EXCLURE LES FINISHERS
-            if cosmetic and (cosmetic.Type == "Charm" or k:lower():find("charm")) then return true end
+        if data and data.Name ~= nil and scripted[key] then
             return nil
-        end})
-    end
-    if key == "FavoritedCosmetics" then
-        local result = data and table.clone(data) or {}
-        for weapon, favs in pairs(favorites) do
-            result[weapon] = result[weapon] or {}
-            for name, isFav in pairs(favs) do 
-                local cosmetic = CosmeticLibrary.Cosmetics[name]
-                if cosmetic and (cosmetic.Type == "Charm" or name:lower():find("charm")) then result[weapon][name] = isFav end
-            end
-        end
-        return result
-    end
-    return data
-end
-
-local originalGetWeaponDataCharm = DataController.GetWeaponData
-DataController.GetWeaponData = function(self, weaponName)
-    local data = originalGetWeaponDataCharm(self, weaponName)
-    if not data then return nil end
-    local merged = {}
-    for key, value in pairs(data) do merged[key] = value end
-    merged.Name = weaponName
-    if equipped[weaponName] then
-        for cosmeticType, cosmeticData in pairs(equipped[weaponName]) do 
-            if cosmeticType == "Charm" then merged[cosmeticType] = cosmeticData end
         end
     end
-    return merged
+    return oldGet(self, key)
 end
 
-if hookmetamethod then
-    local remotes = ReplicatedStorage:FindFirstChild("Remotes")
-    local dataRemotes = remotes and remotes:FindFirstChild("Data")
-    local equipRemote = dataRemotes and dataRemotes:FindFirstChild("EquipCosmetic")
-    local favoriteRemote = dataRemotes and dataRemotes:FindFirstChild("FavoriteCosmetic")
-    
-    if equipRemote then
-        local oldNamecall
-        oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-            if getnamecallmethod() ~= "FireServer" then return oldNamecall(self, ...) end
-            local args = {...}
-            if self == equipRemote then
-                local weaponName, cosmeticType, cosmeticName, options = args[1], args[2], args[3], args[4] or {}
-                if cosmeticType ~= "Charm" then return oldNamecall(self, ...) end
-                if cosmeticName and cosmeticName ~= "None" and cosmeticName ~= "" then
-                    local inventory = DataController:Get("CosmeticInventory")
-                    if inventory and rawget(inventory, cosmeticName) then return oldNamecall(self, ...) end
-                end
-                equipped[weaponName] = equipped[weaponName] or {}
-                if not cosmeticName or cosmeticName == "None" or cosmeticName == "" then
-                    equipped[weaponName][cosmeticType] = nil
-                    if not next(equipped[weaponName]) then equipped[weaponName] = nil end
-                else
-                    local cloned = cloneCosmetic(cosmeticName, cosmeticType, {inverted = options.IsInverted, favoritesOnly = options.OnlyUseFavorites})
-                    if cloned then equipped[weaponName][cosmeticType] = cloned end
-                end
-                task.defer(function()
-                    pcall(function() DataController.CurrentData:Replicate("WeaponInventory") end)
-                    task.wait(0.2)
-                    saveConfig()
-                end)
-                return
+vmClass.Get = function(self, key)
+    if alive and key == "Name" and not foreignFighter(self) then
+        local data = rawget(self, "Data")
+        if data then
+            local weapon = baseOf(data.Name)
+            local active = swapping[coroutine.running()]
+            if active and active.weapon == weapon then
+                return active.skin
             end
-            if self == favoriteRemote then
-                local cosmetic = CosmeticLibrary.Cosmetics[args[2]]
-                if cosmetic and (cosmetic.Type == "Charm" or args[2]:lower():find("charm")) then
-                    favorites[args[1]] = favorites[args[1]] or {}
-                    favorites[args[1]][args[2]] = args[3] or nil
-                    saveConfig()
-                    task.spawn(function() pcall(function() DataController.CurrentData:Replicate("FavoritedCosmetics") end) end)
-                end
-                return
-            end
-            return oldNamecall(self, ...)
-        end)
-    end
-end
-
-if ClientItem and ClientItem._CreateViewModel then
-    local originalCreateViewModelCharm = ClientItem._CreateViewModel
-    ClientItem._CreateViewModel = function(self, viewmodelRef)
-        local weaponName = self.Name
-        local weaponPlayer = self.ClientFighter and self.ClientFighter.Player
-        constructingWeapon = (weaponPlayer == player) and weaponName or nil
-        if weaponPlayer == player and equipped[weaponName] and equipped[weaponName].Charm and viewmodelRef then
-            local dataKey, charmKey, nameKey = self:ToEnum("Data"), self:ToEnum("Charm"), self:ToEnum("Name")
-            if viewmodelRef[dataKey] then
-                viewmodelRef[dataKey][charmKey] = equipped[weaponName].Charm
-                viewmodelRef[dataKey][nameKey] = equipped[weaponName].Charm.Name
-            elseif viewmodelRef.Data then
-                viewmodelRef.Data.Charm = equipped[weaponName].Charm
-                viewmodelRef.Data.Name = equipped[weaponName].Charm.Name
+            local picks = saved[weapon]
+            local skin = picks and picks.Skin
+            if skin and not moduleOf(skin.Name) and hasModel(skin.Name) and (data.Name == weapon or not moduleOf(data.Name)) then
+                return skin.Name
             end
         end
-        local result = originalCreateViewModelCharm(self, viewmodelRef)
-        constructingWeapon = nil
-        return result
     end
+    return (oldVmGet or replicated.Get)(self, key)
 end
 
-if viewModelModule then
-    local ClientViewModel = require(viewModelModule)
-    if ClientViewModel.GetCharm then
-        local originalGetCharmFunc = ClientViewModel.GetCharm
-        ClientViewModel.GetCharm = function(self)
-            local weaponName = self.ClientItem and self.ClientItem.Name
-            local weaponPlayer = self.ClientItem and self.ClientItem.ClientFighter and self.ClientItem.ClientFighter.Player
-            if weaponName and weaponPlayer == player and equipped[weaponName] and equipped[weaponName].Charm then
-                return equipped[weaponName].Charm
+local function refreshHeld(weapon, slot)
+    if slot ~= "Wrap" and slot ~= "Charm" then return end
+    for _, obj in ipairs(getgc(true)) do
+        if type(obj) == "table" and type(rawget(obj, "Data")) == "table" and rawget(obj, "ClientItem") and rawget(obj, "Model") and not rawget(obj, "_destroyed") and not foreignFighter(obj) and baseOf(obj.Data.Name) == weapon then
+            local entry = saved[weapon] and saved[weapon][slot]
+            obj.Data[slot] = entry
+            local signal = obj._value_changed_events and obj._value_changed_events[slot]
+            if signal then
+                pcall(signal.Fire, signal, entry)
             end
-            return originalGetCharmFunc(self)
-        end
-    end
-    local originalNewCharm = ClientViewModel.new
-    ClientViewModel.new = function(replicatedData, clientItem)
-        local weaponPlayer = clientItem.ClientFighter and clientItem.ClientFighter.Player
-        local weaponName = constructingWeapon or clientItem.Name
-        if weaponPlayer == player and equipped[weaponName] then
-            local ReplicatedClass = require(ReplicatedStorage.Modules.ReplicatedClass)
-            local dataKey = ReplicatedClass:ToEnum("Data")
-            replicatedData[dataKey] = replicatedData[dataKey] or {}
-            local cosmetics = equipped[weaponName]
-            if cosmetics.Charm then replicatedData[dataKey][ReplicatedClass:ToEnum("Charm")] = cosmetics.Charm end
-        end
-        local result = originalNewCharm(replicatedData, clientItem)
-        return result
-    end
-end
-
--- ==================== VERSION DANCES ====================
-local originalOwnsCosmeticDance = CosmeticLibrary.OwnsCosmetic
-CosmeticLibrary.OwnsCosmetic = function(self, inventory, name, weapon)
-    if name:find("MISSING_") then return originalOwnsCosmeticDance(self, inventory, name, weapon) end
-    local cosmetic = CosmeticLibrary.Cosmetics[name]
-    -- EXCLURE LES FINISHERS
-    if cosmetic and (cosmetic.Type == "Dance" or cosmetic.Type == "Emote" or name:lower():find("dance") or name:lower():find("emote")) then return true end
-    return originalOwnsCosmeticDance(self, inventory, name, weapon)
-end
-
-local originalGetDance = DataController.Get
-DataController.Get = function(self, key)
-    local data = originalGetDance(self, key)
-    if key == "CosmeticInventory" then
-        local proxy = {}
-        if data then for k, v in pairs(data) do 
-            local cosmetic = CosmeticLibrary.Cosmetics[k]
-            -- EXCLURE LES FINISHERS
-            if cosmetic and (cosmetic.Type == "Dance" or cosmetic.Type == "Emote" or k:lower():find("dance") or k:lower():find("emote")) then proxy[k] = v end
-        end end
-        return setmetatable(proxy, {__index = function(t, k)
-            local cosmetic = CosmeticLibrary.Cosmetics[k]
-            -- EXCLURE LES FINISHERS
-            if cosmetic and (cosmetic.Type == "Dance" or cosmetic.Type == "Emote" or k:lower():find("dance") or k:lower():find("emote")) then return true end
-            return nil
-        end})
-    end
-    if key == "FavoritedCosmetics" then
-        local result = data and table.clone(data) or {}
-        for weapon, favs in pairs(favorites) do
-            result[weapon] = result[weapon] or {}
-            for name, isFav in pairs(favs) do 
-                local cosmetic = CosmeticLibrary.Cosmetics[name]
-                if cosmetic and (cosmetic.Type == "Dance" or cosmetic.Type == "Emote" or name:lower():find("dance") or name:lower():find("emote")) then result[weapon][name] = isFav end
+            if slot == "Wrap" and obj._UpdateWrap then
+                pcall(obj._UpdateWrap, obj)
             end
         end
-        return result
-    end
-    return data
-end
-
-local originalGetWeaponDataDance = DataController.GetWeaponData
-DataController.GetWeaponData = function(self, weaponName)
-    local data = originalGetWeaponDataDance(self, weaponName)
-    if not data then return nil end
-    local merged = {}
-    for key, value in pairs(data) do merged[key] = value end
-    merged.Name = weaponName
-    return merged
-end
-
-if hookmetamethod then
-    local remotes = ReplicatedStorage:FindFirstChild("Remotes")
-    local dataRemotes = remotes and remotes:FindFirstChild("Data")
-    local equipRemote = dataRemotes and dataRemotes:FindFirstChild("EquipCosmetic")
-    local favoriteRemote = dataRemotes and dataRemotes:FindFirstChild("FavoriteCosmetic")
-    
-    if equipRemote then
-        local oldNamecall
-        oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-            if getnamecallmethod() ~= "FireServer" then return oldNamecall(self, ...) end
-            local args = {...}
-            if self == equipRemote then
-                local weaponName, cosmeticType, cosmeticName, options = args[1], args[2], args[3], args[4] or {}
-                if cosmeticType == "Dance" or cosmeticType == "Emote" or (cosmeticName and (cosmeticName:lower():find("dance") or cosmeticName:lower():find("emote"))) then
-                    equipped.Dances = equipped.Dances or {}
-                    if not cosmeticName or cosmeticName == "None" or cosmeticName == "" then
-                        equipped.Dances[cosmeticType] = nil
-                    else
-                        local cloned = cloneCosmetic(cosmeticName, cosmeticType, {inverted = options.IsInverted, favoritesOnly = options.OnlyUseFavorites})
-                        if cloned then equipped.Dances[cosmeticType] = cloned end
-                    end
-                    task.defer(function()
-                        pcall(function() DataController.CurrentData:Replicate("CosmeticInventory") end)
-                        task.wait(0.2)
-                        saveConfig()
-                    end)
-                    return
-                end
-                return oldNamecall(self, ...)
-            end
-            if self == favoriteRemote then
-                local cosmetic = CosmeticLibrary.Cosmetics[args[2]]
-                if cosmetic and (cosmetic.Type == "Dance" or cosmetic.Type == "Emote" or args[2]:lower():find("dance") or args[2]:lower():find("emote")) then
-                    favorites[args[1]] = favorites[args[1]] or {}
-                    favorites[args[1]][args[2]] = args[3] or nil
-                    saveConfig()
-                    task.spawn(function() pcall(function() DataController.CurrentData:Replicate("FavoritedCosmetics") end) end)
-                end
-                return
-            end
-            return oldNamecall(self, ...)
-        end)
     end
 end
 
-local EmoteController
-pcall(function() 
-    EmoteController = require(controllers:WaitForChild("EmoteController", 10))
-    if EmoteController and EmoteController.GetEmotes then
-        local originalGetEmotes = EmoteController.GetEmotes
-        EmoteController.GetEmotes = function(self)
-            local emotes = originalGetEmotes(self)
-            for name, cosmetic in pairs(CosmeticLibrary.Cosmetics) do
-                if cosmetic and (cosmetic.Type == "Dance" or cosmetic.Type == "Emote" or name:lower():find("dance") or name:lower():find("emote")) then
-                    if not emotes[name] then
-                        emotes[name] = {
-                            Name = name,
-                            Type = cosmetic.Type,
-                            ObjectID = cosmetic.ObjectID,
-                            Enum = cosmetic.Enum
-                        }
-                    end
-                end
-            end
-            return emotes
+local function equip(weapon, slot, name, extra)
+    local w = find(weapon)
+    if not w then return false end
+    local entry
+    if name then
+        entry = { Name = name, Inverted = slot == "Wrap" and extra and extra.IsInverted or nil }
+    end
+    w[slot] = entry
+    saved[weapon] = saved[weapon] or {}
+    saved[weapon][slot] = entry
+    if slot == "Skin" then
+        installSwap(weapon)
+        task.spawn(rebuildHeld, weapon)
+    end
+    flush()
+    refreshHeld(weapon, slot)
+    return true
+end
+
+getgenv().RivalsEquipHandler = function(self, ...)
+    if not alive or self ~= equipRemote then return false end
+    local weapon, slot, name, extra = ...
+    return slots[slot] and (name == nil or lib.Cosmetics[name]) and equip(weapon, slot, name, extra) or false
+end
+
+if not getgenv().RivalsNamecallOriginal then
+    getgenv().RivalsNamecallOriginal = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+        local handler = getgenv().RivalsEquipHandler
+        if handler and not checkcaller() and getnamecallmethod() == "FireServer" and handler(self, ...) then
+            return
         end
+        return getgenv().RivalsNamecallOriginal(self, ...)
+    end))
+end
+
+getgenv().RivalsCosmeticsCleanup = function()
+    alive = false
+    getgenv().RivalsEquipHandler = nil
+    replicated.Get = oldGet
+    vmClass.Get = oldVmGet
+    for _, swap in pairs(swaps) do
+        swap.class.new = swap.own and swap.origNew or nil
+    end
+    local cur = get("CosmeticInventory")
+    if cur then
+        for name in pairs(added) do
+            cur[name] = nil
+        end
+    end
+    getgenv().RivalsCosmeticsCleanup = nil
+end
+
+task.spawn(function()
+    for weapon, picks in pairs(saved) do
+        if picks.Skin then
+            rebuildHeld(weapon)
+        end
+        refreshHeld(weapon, "Wrap")
+        refreshHeld(weapon, "Charm")
     end
 end)
-
--- ==================== VERSION WRAPS ====================
-local originalOwnsCosmeticWrap = CosmeticLibrary.OwnsCosmetic
-CosmeticLibrary.OwnsCosmetic = function(self, inventory, name, weapon)
-    if name:find("MISSING_") then return originalOwnsCosmeticWrap(self, inventory, name, weapon) end
-    local cosmetic = CosmeticLibrary.Cosmetics[name]
-    -- EXCLURE LES FINISHERS
-    if cosmetic and (cosmetic.Type == "Wrap" or cosmetic.Type == "Wrapping" or name:lower():find("wrap")) then return true end
-    return originalOwnsCosmeticWrap(self, inventory, name, weapon)
-end
-
-local originalGetWrapVer = DataController.Get
-DataController.Get = function(self, key)
-    local data = originalGetWrapVer(self, key)
-    if key == "CosmeticInventory" then
-        local proxy = {}
-        if data then for k, v in pairs(data) do 
-            local cosmetic = CosmeticLibrary.Cosmetics[k]
-            -- EXCLURE LES FINISHERS
-            if cosmetic and (cosmetic.Type == "Wrap" or cosmetic.Type == "Wrapping" or k:lower():find("wrap")) then proxy[k] = v end
-        end end
-        return setmetatable(proxy, {__index = function(t, k)
-            local cosmetic = CosmeticLibrary.Cosmetics[k]
-            -- EXCLURE LES FINISHERS
-            if cosmetic and (cosmetic.Type == "Wrap" or cosmetic.Type == "Wrapping" or k:lower():find("wrap")) then return true end
-            return nil
-        end})
-    end
-    if key == "FavoritedCosmetics" then
-        local result = data and table.clone(data) or {}
-        for weapon, favs in pairs(favorites) do
-            result[weapon] = result[weapon] or {}
-            for name, isFav in pairs(favs) do 
-                local cosmetic = CosmeticLibrary.Cosmetics[name]
-                if cosmetic and (cosmetic.Type == "Wrap" or cosmetic.Type == "Wrapping" or name:lower():find("wrap")) then result[weapon][name] = isFav end
-            end
-        end
-        return result
-    end
-    return data
-end
-
-local originalGetWeaponDataWrap = DataController.GetWeaponData
-DataController.GetWeaponData = function(self, weaponName)
-    local data = originalGetWeaponDataWrap(self, weaponName)
-    if not data then return nil end
-    local merged = {}
-    for key, value in pairs(data) do merged[key] = value end
-    merged.Name = weaponName
-    if equipped[weaponName] then
-        for cosmeticType, cosmeticData in pairs(equipped[weaponName]) do 
-            if cosmeticType == "Wrap" or cosmeticType == "Wrapping" then merged[cosmeticType] = cosmeticData end
-        end
-    end
-    return merged
-end
-
-if hookmetamethod then
-    local remotes = ReplicatedStorage:FindFirstChild("Remotes")
-    local dataRemotes = remotes and remotes:FindFirstChild("Data")
-    local equipRemote = dataRemotes and dataRemotes:FindFirstChild("EquipCosmetic")
-    local favoriteRemote = dataRemotes and dataRemotes:FindFirstChild("FavoriteCosmetic")
-    
-    if equipRemote then
-        local oldNamecall
-        oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-            if getnamecallmethod() ~= "FireServer" then return oldNamecall(self, ...) end
-            local args = {...}
-            if self == equipRemote then
-                local weaponName, cosmeticType, cosmeticName, options = args[1], args[2], args[3], args[4] or {}
-                if cosmeticType ~= "Wrap" and cosmeticType ~= "Wrapping" then return oldNamecall(self, ...) end
-                if cosmeticName and cosmeticName ~= "None" and cosmeticName ~= "" then
-                    local inventory = DataController:Get("CosmeticInventory")
-                    if inventory and rawget(inventory, cosmeticName) then return oldNamecall(self, ...) end
-                end
-                equipped[weaponName] = equipped[weaponName] or {}
-                if not cosmeticName or cosmeticName == "None" or cosmeticName == "" then
-                    equipped[weaponName][cosmeticType] = nil
-                    if not next(equipped[weaponName]) then equipped[weaponName] = nil end
-                else
-                    local cloned = cloneCosmetic(cosmeticName, cosmeticType, {inverted = options.IsInverted, favoritesOnly = options.OnlyUseFavorites})
-                    if cloned then equipped[weaponName][cosmeticType] = cloned end
-                end
-                task.defer(function()
-                    pcall(function() DataController.CurrentData:Replicate("WeaponInventory") end)
-                    task.wait(0.2)
-                    saveConfig()
-                end)
-                return
-            end
-            if self == favoriteRemote then
-                local cosmetic = CosmeticLibrary.Cosmetics[args[2]]
-                if cosmetic and (cosmetic.Type == "Wrap" or cosmetic.Type == "Wrapping" or args[2]:lower():find("wrap")) then
-                    favorites[args[1]] = favorites[args[1]] or {}
-                    favorites[args[1]][args[2]] = args[3] or nil
-                    saveConfig()
-                    task.spawn(function() pcall(function() DataController.CurrentData:Replicate("FavoritedCosmetics") end) end)
-                end
-                return
-            end
-            return oldNamecall(self, ...)
-        end)
-    end
-end
-
-if ClientItem and ClientItem._CreateViewModel then
-    local originalCreateViewModelWrap = ClientItem._CreateViewModel
-    ClientItem._CreateViewModel = function(self, viewmodelRef)
-        local weaponName = self.Name
-        local weaponPlayer = self.ClientFighter and self.ClientFighter.Player
-        constructingWeapon = (weaponPlayer == player) and weaponName or nil
-        if weaponPlayer == player and equipped[weaponName] and equipped[weaponName].Wrap and viewmodelRef then
-            local dataKey, wrapKey, nameKey = self:ToEnum("Data"), self:ToEnum("Wrap"), self:ToEnum("Name")
-            if viewmodelRef[dataKey] then
-                viewmodelRef[dataKey][wrapKey] = equipped[weaponName].Wrap
-                viewmodelRef[dataKey][nameKey] = equipped[weaponName].Wrap.Name
-            elseif viewmodelRef.Data then
-                viewmodelRef.Data.Wrap = equipped[weaponName].Wrap
-                viewmodelRef.Data.Name = equipped[weaponName].Wrap.Name
-            end
-        end
-        local result = originalCreateViewModelWrap(self, viewmodelRef)
-        constructingWeapon = nil
-        return result
-    end
-end
-
-if viewModelModule then
-    local ClientViewModel = require(viewModelModule)
-    if ClientViewModel.GetWrap then
-        local originalGetWrapFunc = ClientViewModel.GetWrap
-        ClientViewModel.GetWrap = function(self)
-            local weaponName = self.ClientItem and self.ClientItem.Name
-            local weaponPlayer = self.ClientItem and self.ClientItem.ClientFighter and self.ClientItem.ClientFighter.Player
-            if weaponName and weaponPlayer == player and equipped[weaponName] and equipped[weaponName].Wrap then
-                return equipped[weaponName].Wrap
-            end
-            return originalGetWrapFunc(self)
-        end
-    end
-    local originalNewWrap = ClientViewModel.new
-    ClientViewModel.new = function(replicatedData, clientItem)
-        local weaponPlayer = clientItem.ClientFighter and clientItem.ClientFighter.Player
-        local weaponName = constructingWeapon or clientItem.Name
-        if weaponPlayer == player and equipped[weaponName] then
-            local ReplicatedClass = require(ReplicatedStorage.Modules.ReplicatedClass)
-            local dataKey = ReplicatedClass:ToEnum("Data")
-            replicatedData[dataKey] = replicatedData[dataKey] or {}
-            local cosmetics = equipped[weaponName]
-            if cosmetics.Wrap then replicatedData[dataKey][ReplicatedClass:ToEnum("Wrap")] = cosmetics.Wrap end
-        end
-        local result = originalNewWrap(replicatedData, clientItem)
-        if weaponPlayer == player and equipped[weaponName] and equipped[weaponName].Wrap and result._UpdateWrap then
-            result:_UpdateWrap()
-            task.delay(0.1, function() if not result._destroyed then result:_UpdateWrap() end end)
-        end
-        return result
-    end
-end
-
--- ==================== FINAL ====================
-pcall(function()
-    local ViewProfile = require(player.PlayerScripts.Modules.Pages.ViewProfile)
-    if ViewProfile and ViewProfile.Fetch then
-        local originalFetch = ViewProfile.Fetch
-        ViewProfile.Fetch = function(self, targetPlayer)
-            viewingProfile = targetPlayer
-            return originalFetch(self, targetPlayer)
-        end
-    end
-end)
-
-loadConfig()
-
--- RETORNO FINAL
-if NotificationLib then
-    NotificationLib:Notify("UnlockAll finalizado", "Script carregado com sucesso!", 3)
-end
-
-return "UnlockAll script carregado com sucesso - Todos os cosméticos exceto Finishers estão desbloqueados"
